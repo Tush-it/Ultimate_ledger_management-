@@ -1,0 +1,632 @@
+<!doctype html>
+<!--
+========================================
+Code.gs (original content preserved below for reference)
+========================================
+
+/* --- BEGIN Code.gs (for reference) ---
+function doGet(e) {
+  return HtmlService.createTemplateFromFile('index').evaluate()
+    .setTitle('IT–Tushar Ledger Management System')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+function getPartyList() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName('PARTY_MASTER');
+  if (!sheet) return [];
+
+  const last = sheet.getLastRow();
+  if (last < 1) return [];
+
+  const values = sheet.getRange(1, 1, last, 1).getValues()
+    .map(r => (r[0] ? String(r[0]).trim() : ""))
+    .filter(Boolean);
+
+  const seen = {};
+  const unique = [];
+
+  values.forEach(v => {
+    if (!seen[v]) {
+      seen[v] = true;
+      unique.push(v);
+    }
+  });
+
+  return unique;
+}
+
+function getUserEmail() {
+  try {
+    const e = Session.getActiveUser().getEmail();
+    return e || "Unknown";
+  } catch (err) {
+    return "Unknown";
+  }
+}
+
+function saveSubmission(data) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName('FORM_RESPONSES');
+
+  if (!sheet) {
+    sheet = ss.insertSheet('FORM_RESPONSES');
+    sheet.appendRow([
+      "Timestamp", "Party", "Payment Type", "P.Bill",
+      "Debit", "Credit", "Cheque No", "User Email", "Date", "Party Pop"
+    ]);
+  } else {
+    const headers = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 10)).getValues()[0];
+    if (headers.length < 10) {
+      sheet.getRange(1, 1, 1, 10).setValues([[ "Timestamp", "Party", "Payment Type", "P.Bill",
+        "Debit", "Credit", "Cheque No", "User Email", "Date", "Party Pop" ]]);
+    }
+  }
+
+  const ts = new Date();
+  const pt = (data.paymentType || "").trim();
+
+  let amt = parseFloat(data.amount);
+  if (isNaN(amt)) amt = 0;
+
+  let debit = 0;
+  let credit = 0;
+
+  let pBill = (data.pBill || "").trim();
+  let chequeNo = (data.chequeNo || "").trim();
+
+  const partyPop = (data.partyPop || data["Party Name"] || "").trim();
+
+  let userEmail = "Unknown";
+  try {
+    userEmail = Session.getActiveUser().getEmail();
+    if(!userEmail) userEmail = "Unknown";
+  } catch(e) {
+    userEmail = "Unknown";
+  }
+
+  const creditTypes = ["Cash", "NEFT", "Cheque", "G.R", "Other payment"];
+  const debitTypes = ["Cheque Return", "Cash Debit", "Bill", "Bill 1"];
+
+  if (creditTypes.includes(pt)) {
+    debit = 0;
+    credit = amt;
+    if (pt === "Cheque") { chequeNo = chequeNo || ""; }
+    pBill = "";
+  } else if (debitTypes.includes(pt)) {
+    credit = 0;
+    debit = amt;
+    if (pt === "Bill") { chequeNo = ""; }
+    else if (pt === "Cheque Return") { chequeNo = chequeNo || ""; pBill = ""; }
+    else { pBill = ""; chequeNo = ""; }
+  } else {
+    debit = 0;
+    credit = amt;
+    pBill = "";
+    chequeNo = "";
+  }
+
+  const userDate = data.date || "";
+
+  sheet.appendRow([ ts, data.party || "", pt, pBill, debit, credit, chequeNo, userEmail, userDate, partyPop ]);
+
+  return { success: true };
+}
+
+function include(filename) {
+  return HtmlService.createHtmlOutputFromFile(filename).getContent();
+}
+--- END Code.gs (for reference) ---
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>IT–Tushar Ledger Management System</title>
+
+<!--
+  Single-file demo. Server-side Apps Script code is shown above for reference.
+  If you want this to run as a web app with actual Spreadsheet operations,
+  place the Code.gs content back into a .gs script file and index.html into an Apps Script HTML file.
+-->
+
+<style>
+  :root{
+    --bg-1: #0f1022;
+    --bg-2: #111827;
+    --card: rgba(255,255,255,0.03);
+    --accent: linear-gradient(90deg,#6e3be6 0%, #9b59ff 100%);
+    --glass: rgba(255,255,255,0.04);
+    --muted: rgba(255,255,255,0.65);
+    --success: #00c853;
+  }
+
+  html,body{height:100%;margin:0;font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial;}
+  body{
+    background:
+      radial-gradient(800px 400px at 10% 10%, rgba(155,89,255,0.06), transparent 10%),
+      radial-gradient(600px 300px at 90% 80%, rgba(110,59,230,0.04), transparent 10%),
+      linear-gradient(180deg,var(--bg-1),var(--bg-2));
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    padding:28px;
+    color:#e6e9ef;
+  }
+
+  /* page frame */
+  .app {
+    width:100%;
+    max-width:980px;
+    display:grid;
+    grid-template-columns: 1fr 360px;
+    gap:28px;
+    align-items:start;
+    animation: floatUp .45s ease both;
+  }
+
+  @media (max-width:920px){ .app{ grid-template-columns: 1fr; padding:8px } }
+
+  @keyframes floatUp {
+    from{ transform: translateY(8px); opacity:0 } to{ transform: translateY(0); opacity:1 }
+  }
+
+  /* Main card */
+  .card {
+    background: linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));
+    border: 1px solid rgba(255,255,255,0.04);
+    border-radius:16px;
+    padding:22px;
+    box-shadow: 0 10px 40px rgba(2,6,23,0.6), inset 0 1px 0 rgba(255,255,255,0.02);
+  }
+
+  .brand {
+    display:flex;gap:12px;align-items:center;margin-bottom:12px;
+  }
+  .logo {
+    width:56px;height:56px;border-radius:12px;
+    background:var(--accent);
+    display:flex;align-items:center;justify-content:center;
+    font-weight:700;color:white;font-size:18px;box-shadow:0 6px 24px rgba(107,62,198,0.15);
+  }
+  h1{font-size:20px;margin:0;}
+  .tagline{font-size:12px;color:var(--muted);margin-top:3px}
+
+  .grid-2{
+    display:grid;grid-template-columns: 1fr 1fr;gap:12px;margin-top:18px;
+  }
+
+  label{
+    display:block;font-weight:600;font-size:13px;color:#dfe7ff;margin-bottom:6px;
+  }
+
+  input[type="text"], input[type="number"], input[type="date"], select {
+    width:100%;
+    padding:12px 14px;border-radius:10px;
+    border:1px solid rgba(255,255,255,0.06);
+    background: linear-gradient(180deg, rgba(255,255,255,0.012), transparent);
+    color: #f6f7fb;
+    font-size:14px;
+    outline:none;
+    transition: box-shadow .18s, transform .12s;
+  }
+  input:focus, select:focus { box-shadow: 0 6px 26px rgba(107,62,198,0.12); transform: translateY(-1px); border-color: rgba(155,89,255,0.9); }
+
+  .btn {
+    display:inline-flex;align-items:center;justify-content:center;
+    padding:12px 16px;border-radius:12px;border:none;cursor:pointer;
+    font-weight:700;font-size:14px;
+    background-image: var(--accent);
+    color:white;
+    box-shadow: 0 8px 30px rgba(99,51,228,0.12);
+    transition: transform .12s ease, box-shadow .12s;
+  }
+  .btn:active{ transform: translateY(1px) scale(.997); }
+  .btn.ghost{ background: transparent; border: 1px solid rgba(255,255,255,0.06); color: #dfe7ff; box-shadow:none; font-weight:600; }
+
+  /* suggestion dropdown */
+  .suggestion-box { position:relative; }
+  .suggestions {
+    position:absolute; left:0; right:0; top:54px; z-index:60;
+    background: linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));
+    border-radius:10px; padding:8px; overflow:auto; max-height:240px;
+    border:1px solid rgba(255,255,255,0.03);
+    box-shadow:0 12px 40px rgba(2,6,23,0.6);
+    display:none;
+    transform-origin: top center;
+    animation: dropdown .14s ease both;
+  }
+  @keyframes dropdown { from{ opacity:0; transform: translateY(-6px) scale(.99)} to{ opacity:1; transform: translateY(0) scale(1)} }
+
+  .suggestion-item { padding:10px 12px; border-radius:8px; cursor:pointer; color:#e9ecff; font-weight:600; font-size:14px }
+  .suggestion-item:hover, .suggestion-active { background: rgba(155,89,255,0.12); }
+
+  /* right column (details) */
+  .side {
+    display:flex;flex-direction:column;gap:12px;
+  }
+  .panel {
+    background: linear-gradient(180deg, rgba(255,255,255,0.015), transparent);
+    padding:14px;border-radius:12px;border:1px solid rgba(255,255,255,0.03);
+  }
+  .muted { color: var(--muted); font-size:13px; }
+
+  /* slider */
+  #sideSlider {
+    position:fixed; right:-420px; top:0; height:100%; width:380px; z-index:9999;
+    background: linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));
+    box-shadow: -20px 0 50px rgba(2,6,23,0.6);
+    transition: right .28s cubic-bezier(.2,.9,.28,1);
+    padding:20px; border-radius:12px 0 0 12px;
+  }
+  #sideSlider.open { right:0; }
+  .slider-title{ font-weight:700; margin-bottom:8px; color:#fff; }
+
+  /* success toast */
+  #successPopup {
+    position:fixed; left:50%; transform:translateX(-50%) translateY(40px);
+    bottom:28px; z-index:99999; padding:12px 18px; border-radius:12px;
+    background: linear-gradient(90deg,#22c55e,#06b6d4); color:white; font-weight:700;
+    box-shadow: 0 12px 40px rgba(2,6,23,0.6);
+    opacity:0; pointer-events:none; transition: all .28s;
+  }
+  #successPopup.show { opacity:1; transform:translateX(-50%) translateY(0); pointer-events:auto; }
+
+  /* micro animations */
+  .fade-in { animation: fadeIn .36s ease both; }
+  @keyframes fadeIn { from { opacity:0; transform: translateY(6px);} to{opacity:1; transform:none;} }
+
+  footer { margin-top:18px; color:var(--muted); font-size:13px; text-align:center; }
+</style>
+</head>
+<body>
+  <div class="app" role="application" aria-label="IT Tushar Ledger Management System">
+    <!-- Left: Form -->
+    <div class="card">
+      <div class="brand">
+        <div class="logo">IT</div>
+        <div>
+          <h1>IT–Tushar Ledger Management System</h1>
+          <div class="tagline">Fast entries • Simple ledger • Elegant UI</div>
+        </div>
+      </div>
+
+      <div class="fade-in">
+        <label for="party">Party Name</label>
+        <div class="suggestion-box">
+          <input id="party" type="text" autocomplete="off" placeholder="Start typing party name..." oninput="filterParties()" onkeydown="partyKeyNav(event)">
+          <div id="suggestions" class="suggestions" role="listbox"></div>
+        </div>
+
+        <div class="grid-2" style="margin-top:14px">
+          <div>
+            <label for="paymentType">Payment Type</label>
+            <select id="paymentType" onchange="onPaymentTypeSelect()">
+              <option value="">Select Payment Type</option>
+              <option>Cash</option>
+              <option>NEFT</option>
+              <option>Cheque</option>
+              <option>Cheque Return</option>
+              <option>G.R</option>
+              <option>Bill</option>
+              <option>Bill 1</option>
+              <option>Cash Debit</option>
+              <option>Other payment</option>
+            </select>
+          </div>
+          <div>
+            <label for="amount">Amount</label>
+            <input id="amount" type="number" min="0" placeholder="0.00">
+          </div>
+        </div>
+
+        <div style="margin-top:14px">
+          <label for="date">Date</label>
+          <input id="date" type="date">
+        </div>
+
+        <div style="display:flex;gap:12px;margin-top:18px">
+          <button class="btn" onclick="submitForm()">Submit</button>
+          <button class="btn ghost" onclick="resetForm()">Reset</button>
+        </div>
+
+        <footer>Entries saved to spreadsheet when deployed as Apps Script web app.</footer>
+      </div>
+    </div>
+
+    <!-- Right: quick info -->
+    <div class="side">
+      <div class="panel">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <div>
+            <div style="font-weight:800;font-size:15px">Quick Actions</div>
+            <div class="muted" style="margin-top:6px">Use the dropdown or start typing to pick parties.</div>
+          </div>
+          <div style="text-align:right">
+            <div style="font-size:12px;color:var(--muted)">Version</div>
+            <div style="font-weight:800;">1.0</div>
+          </div>
+        </div>
+
+        <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn ghost" onclick="openAllParties()">All Parties</button>
+          <button class="btn ghost" onclick="openRecent()">Recent</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div style="font-weight:700">Preview (local)</div>
+        <div class="muted" style="margin-top:8px">When not deployed to Apps Script, this demo saves entries to your browser storage.</div>
+        <div id="previewList" style="margin-top:10px;max-height:180px;overflow:auto;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- side slider -->
+  <div id="sideSlider" role="dialog" aria-modal="true" aria-hidden="true">
+    <div class="slider-title" id="sliderTitle"></div>
+    <div id="sliderInputs"></div>
+    <div style="display:flex;gap:10px;margin-top:14px">
+      <button class="btn ghost" onclick="closeSlider()">Cancel</button>
+      <button class="btn" onclick="saveSliderData()">Save</button>
+    </div>
+  </div>
+
+  <!-- success toast -->
+  <div id="successPopup">Submitted Successfully ✓</div>
+
+<script>
+/*
+  Single-file mode:
+  - Server Code.gs is preserved in the top comment for reference.
+  - Below we provide a "runServer" wrapper that uses google.script.run when present,
+    otherwise it uses a local mock (localStorage) so the UI is interactive.
+*/
+
+const SERVER = (() => {
+  // Detect Apps Script environment
+  const hasGoogle = (typeof google !== 'undefined' && google && google.script && google.script.run);
+
+  // Local mock storage keys
+  const LS_PARTIES = 'it_tushar_demo_parties_v1';
+  const LS_ENTRIES = 'it_tushar_demo_entries_v1';
+
+  // Pre-populate sample parties if none exist (only for local mock)
+  function ensureSampleParties(){
+    if (localStorage.getItem(LS_PARTIES)) return;
+    const sample = [
+      "Apex Traders", "Bright Textiles", "Crown Distributors", "Delta Solutions",
+      "Eclipse Imports", "Fusion Retail", "Genuine Sales", "Harshita & Co"
+    ];
+    localStorage.setItem(LS_PARTIES, JSON.stringify(sample));
+  }
+
+  if (hasGoogle) {
+    // Production: delegate to Apps Script
+    return {
+      getPartyList: (cb) => google.script.run.withSuccessHandler(cb).getPartyList(),
+      saveSubmission: (data, cb) => google.script.run.withSuccessHandler(cb).saveSubmission(data)
+    };
+  } else {
+    // Local mock
+    ensureSampleParties();
+    return {
+      getPartyList: (cb) => {
+        const list = JSON.parse(localStorage.getItem(LS_PARTIES) || '[]');
+        // emulate async
+        setTimeout(() => cb(list), 120);
+      },
+      saveSubmission: (data, cb) => {
+        const entries = JSON.parse(localStorage.getItem(LS_ENTRIES) || '[]');
+        const ts = new Date().toISOString();
+        entries.unshift(Object.assign({timestamp:ts}, data));
+        localStorage.setItem(LS_ENTRIES, JSON.stringify(entries));
+        setTimeout(() => cb({success:true}), 160);
+      },
+      // helper for preview
+      getEntries: () => JSON.parse(localStorage.getItem(LS_ENTRIES) || '[]')
+    };
+  }
+})();
+
+/* Load parties */
+let allParties = [];
+SERVER.getPartyList(list => {
+  allParties = list || [];
+  renderPreview();
+});
+
+/* UI helpers */
+const partyInput = document.getElementById('party');
+const suggestionBox = document.getElementById('suggestions');
+let partyIndex = -1;
+
+function filterParties() {
+  const val = partyInput.value.trim().toLowerCase();
+  suggestionBox.innerHTML = '';
+  if (!val) { suggestionBox.style.display = 'none'; partyIndex = -1; return; }
+
+  const matches = allParties.filter(p => p.toLowerCase().includes(val));
+  if (!matches.length) { suggestionBox.style.display = 'none'; partyIndex = -1; return; }
+
+  matches.forEach((p, i) => {
+    const d = document.createElement('div');
+    d.className = 'suggestion-item';
+    d.innerText = p;
+    d.setAttribute('role','option');
+    d.onclick = () => { selectParty(p); };
+    suggestionBox.appendChild(d);
+  });
+
+  suggestionBox.style.display = 'block';
+  partyIndex = -1;
+}
+
+function selectParty(name){
+  partyInput.value = name;
+  suggestionBox.style.display = 'none';
+}
+
+/* keyboard nav */
+function partyKeyNav(e){
+  const items = [...document.querySelectorAll('.suggestion-item')];
+  if (!items.length) return;
+
+  if (e.key === 'ArrowDown') {
+    partyIndex = Math.min(items.length - 1, partyIndex + 1);
+  } else if (e.key === 'ArrowUp') {
+    partyIndex = Math.max(0, partyIndex - 1);
+  } else if (e.key === 'Enter') {
+    if (partyIndex >= 0) items[partyIndex].click();
+    else {
+      // If enter with no selection, keep input as is
+    }
+    partyIndex = -1; return;
+  } else {
+    return;
+  }
+
+  items.forEach(it => it.classList.remove('suggestion-active'));
+  if (partyIndex >= 0) items[partyIndex].classList.add('suggestion-active');
+}
+
+/* payment type -> slider */
+let sliderType = '';
+function onPaymentTypeSelect(){
+  const pt = document.getElementById('paymentType').value;
+  if (pt === 'Cheque' || pt === 'Cheque Return') openSlider('Enter Cheque No', 'chequeNo');
+  else if (pt === 'Bill' || pt === 'Bill 1') openSlider('Enter P.Bill No', 'pBill');
+  else if (pt === 'Other payment') openSlider('Enter Name', 'Party Name');
+}
+
+function openSlider(title, field){
+  sliderType = field;
+  document.getElementById('sliderTitle').innerText = title;
+  document.getElementById('sliderInputs').innerHTML = `
+    <label style="margin-top:6px">${title}</label>
+    <input id="${field}" type="text" style="margin-top:6px;padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.05);width:100%">
+  `;
+  document.getElementById('sideSlider').classList.add('open');
+  document.getElementById('sideSlider').setAttribute('aria-hidden','false');
+}
+
+function closeSlider(){
+  document.getElementById('sideSlider').classList.remove('open');
+  document.getElementById('sideSlider').setAttribute('aria-hidden','true');
+}
+
+function saveSliderData(){
+  // keep value in DOM; slider closes
+  closeSlider();
+}
+
+/* success UI */
+function showSuccess(){
+  const el = document.getElementById('successPopup');
+  el.classList.add('show');
+  setTimeout(()=> el.classList.remove('show'), 2200);
+}
+
+/* reset */
+function resetForm(){
+  document.getElementById('party').value = '';
+  document.getElementById('paymentType').value = '';
+  document.getElementById('amount').value = '';
+  document.getElementById('date').value = '';
+  document.getElementById('sliderInputs').innerHTML = '';
+  closeSlider();
+}
+
+/* submit */
+function submitForm(){
+  const data = {
+    party: document.getElementById('party').value.trim(),
+    paymentType: document.getElementById('paymentType').value.trim(),
+    amount: document.getElementById('amount').value.trim(),
+    date: document.getElementById('date').value,
+    chequeNo: document.getElementById('chequeNo')?.value || "",
+    pBill: document.getElementById('pBill')?.value || "",
+    "Party Name": document.getElementById('Party Name')?.value || ""
+  };
+
+  // Basic validation
+  if (!data.party) {
+    alert('Please enter a Party name.');
+    partyInput.focus();
+    return;
+  }
+  if (!data.paymentType) {
+    alert('Please select Payment Type.');
+    document.getElementById('paymentType').focus();
+    return;
+  }
+  if (!data.amount || isNaN(parseFloat(data.amount))) {
+    alert('Please enter a valid amount.');
+    document.getElementById('amount').focus();
+    return;
+  }
+
+  SERVER.saveSubmission(data, (res) => {
+    if (res && res.success) {
+      showSuccess();
+      resetForm();
+      renderPreview();
+    } else {
+      alert('Failed to save (mock). When deployed as Apps Script, entries will be saved to spreadsheet.');
+    }
+  });
+}
+
+/* preview local entries */
+function renderPreview(){
+  const preview = document.getElementById('previewList');
+  preview.innerHTML = '';
+  if (typeof SERVER.getEntries === 'function') {
+    const entries = SERVER.getEntries();
+    if (!entries || !entries.length) {
+      preview.innerHTML = '<div class="muted">No entries yet (local demo)</div>';
+      return;
+    }
+    entries.slice(0,20).forEach(e => {
+      const div = document.createElement('div');
+      div.style.padding='8px';
+      div.style.marginBottom='8px';
+      div.style.borderRadius='8px';
+      div.style.background='linear-gradient(180deg, rgba(255,255,255,0.01), rgba(255,255,255,0.01))';
+      div.innerHTML = `<div style="font-weight:700">${escapeHtml(e.party || e['party'] || '—')}</div>
+                       <div class="muted" style="font-size:13px">${escapeHtml(e.paymentType || e['paymentType']||'')} — ${escapeHtml(String(e.amount||''))} • ${new Date(e.timestamp||e.date||Date.now()).toLocaleString()}</div>`;
+      preview.appendChild(div);
+    });
+  } else {
+    preview.innerHTML = '<div class="muted">Preview available only in local demo mode.</div>';
+  }
+}
+
+function escapeHtml(s){ return String(s||'').replace(/[&<>"']/g, (m)=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' })[m]); }
+
+/* quick actions (demo) */
+function openAllParties(){
+  if (!allParties.length) { alert('No parties available'); return; }
+  const list = allParties.slice(0,300).join('\n');
+  alert('Parties:\\n\\n' + list);
+}
+function openRecent(){
+  if (typeof SERVER.getEntries === 'function') {
+    const e = SERVER.getEntries();
+    if (!e.length) { alert('No recent entries (local demo)'); return; }
+    alert('Recent entries:\\n\\n' + e.slice(0,6).map(r => `${r.party} — ${r.paymentType} — ${r.amount}`).join('\\n'));
+  } else {
+    alert('Recent entries are available only in local demo mode.');
+  }
+}
+
+/* Attempt to close suggestion box when clicking outside */
+document.addEventListener('click', (ev) => {
+  if (!ev.target.closest('.suggestion-box')) {
+    suggestionBox.style.display = 'none';
+    partyIndex = -1;
+  }
+});
+</script>
+</body>
+</html>
